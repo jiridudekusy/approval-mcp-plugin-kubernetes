@@ -3,8 +3,8 @@
   "id": "kubernetes",
   "name": "Kubernetes MCP Server",
   "description": "Readable, scoped approval presentations for containers/kubernetes-mcp-server.",
-  "version": "1.0.0",
-  "normalizationVersion": 1,
+  "version": "1.1.0",
+  "normalizationVersion": 2,
   "entry": "plugin.mjs",
-  "sha256": "c2e95d7b4e345f47c904649ab0bb1ac8128e575950f64de90f85ea97ce7ebc69"
+  "sha256": "548b79fa7cc84fe9b3819b3aa62ee0d41bd17c4478dd01d08c27117ec25da231"
 }

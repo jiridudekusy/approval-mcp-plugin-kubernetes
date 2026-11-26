@@ -37,6 +37,59 @@ describe('Kubernetes approval scopes', () => {
       .toContain('jiné příkazy');
   });
 
+  it('offers namespace, pod, and container scopes for pods_exec without a context argument', async () => {
+    const result = await describeCall('pods_exec', {
+      namespace: 'payments', name: 'api-7', container: 'web', command: ['sh'],
+    });
+    expect(result.proposedScopes.map((scope) => scope.id)).toEqual(['container', 'object', 'namespace']);
+    expect(result.proposedScopes[0]?.predicates).toEqual([
+      { path: '/context', operator: 'exists', value: false },
+      { path: '/namespace', operator: 'equals', value: 'payments' },
+      { path: '/name', operator: 'equals', value: 'api-7' },
+      { path: '/container', operator: 'equals', value: 'web' },
+    ]);
+    expect(result.proposedScopes[1]?.predicates).not.toContainEqual(
+      { path: '/container', operator: 'equals', value: 'web' },
+    );
+    expect(result.proposedScopes[2]?.predicates).toHaveLength(2);
+    expect(result.proposedScopes[0]?.durations).toEqual(['hour']);
+    expect(result.sections.find((section) => section.id === 'defaultContext')?.risk).toBe('warning');
+  });
+
+  it('pins the container and explicit context when both are provided', async () => {
+    const result = await describeCall('pods_exec', { ...target, container: 'web', command: ['id'] });
+    expect(result.proposedScopes.map((scope) => scope.id)).toEqual(['container', 'object', 'namespace']);
+    expect(result.proposedScopes[0]?.predicates).toEqual([
+      { path: '/context', operator: 'equals', value: 'production' },
+      { path: '/namespace', operator: 'equals', value: 'payments' },
+      { path: '/name', operator: 'equals', value: 'api-7' },
+      { path: '/container', operator: 'equals', value: 'web' },
+    ]);
+  });
+
+  it('does not offer a container scope when the container is implicit', async () => {
+    const result = await describeCall('pods_exec', { namespace: 'payments', name: 'api-7', command: ['id'] });
+    expect(result.proposedScopes.map((scope) => scope.id)).toEqual(['object', 'namespace']);
+    expect((await describeCall('pods_log', { namespace: 'payments', name: 'api-7', container: 'web' })).proposedScopes
+      .map((scope) => scope.id)).toEqual(['container', 'object', 'namespace']);
+  });
+
+  it.each([
+    { namespace: 'payments', name: 'api-7', container: 'web', command: ['id'], context: null },
+    { namespace: 'payments', container: 'web', command: ['id'] },
+    { name: 'api-7', container: 'web', command: ['id'] },
+  ])('does not offer an exec scope for ambiguous targets: %j', async (args) => {
+    expect((await describeCall('pods_exec', args)).proposedScopes).toEqual([]);
+  });
+
+  it('offers namespace scopes without a context argument on a single-context server', async () => {
+    const result = await describeCall('pods_list_in_namespace', { namespace: 'payments' });
+    expect(result.proposedScopes[0]?.predicates).toEqual([
+      { path: '/context', operator: 'exists', value: false },
+      { path: '/namespace', operator: 'equals', value: 'payments' },
+    ]);
+  });
+
   it.each([
     [{ namespace: 'payments', name: 'api-7' }, 'missing context'],
     [{ context: 'production', name: 'api-7' }, 'missing namespace'],
@@ -83,6 +136,59 @@ describe('Kubernetes approval scopes', () => {
       path: '/target/name', operator: 'equals', value: 'api',
     });
     expect(result.sensitivePaths).toEqual(['/resource']);
+  });
+
+  it('shows a Pod apply request as reviewable settings and keeps the raw manifest collapsed', async () => {
+    const resource = JSON.stringify({
+      apiVersion: 'v1', kind: 'Pod',
+      metadata: { name: 'jdk-promquery', namespace: 'monitoring' },
+      spec: {
+        nodeName: 'worker-2', automountServiceAccountToken: false,
+        securityContext: { runAsNonRoot: true, runAsUser: 1337 },
+        volumes: [{ name: 'host', hostPath: { path: '/var/run' } }],
+        containers: [{ name: 'curl', image: 'docker.io/istio/proxyv2:1.28.2',
+          imagePullPolicy: 'IfNotPresent', command: ['sleep', '3600'],
+          resources: { requests: { cpu: '10m', memory: '32Mi' } },
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true },
+          volumeMounts: [{ name: 'host', mountPath: '/host' }],
+        }],
+        initContainers: [{ name: 'prepare', image: 'busybox:1.36', command: ['true'] }],
+      },
+    });
+    const result = await describeCall('resources_create_or_update', { resource });
+    expect(result.title.fallback.cs).toContain('Vytvořit nebo upravit Pod monitoring/jdk-promquery');
+    const request = result.sections.find((section) => section.id === 'request');
+    expect(request?.fields.map((item) => item.label.fallback.cs)).toEqual(['Název', 'Namespace', 'Typ', 'Verze API']);
+    expect(request?.fields.some((item) => item.value === resource)).toBe(false);
+    const pod = result.sections.find((section) => section.id === 'pod');
+    expect(pod?.risk).toBe('danger');
+    expect(pod?.fields).toContainEqual(expect.objectContaining({ value: ['host: hostPath: /var/run'] }));
+    const container = result.sections.find((section) => section.id === 'container-0');
+    expect(container?.heading.fallback.cs).toBe('Kontejner: curl');
+    expect(container?.fields).toContainEqual(expect.objectContaining({ value: 'docker.io/istio/proxyv2:1.28.2' }));
+    expect(container?.fields).toContainEqual(expect.objectContaining({ value: ['sleep', '3600'] }));
+    expect(result.sections.find((section) => section.id === 'initContainer-0')?.heading.fallback.cs)
+      .toBe('Init kontejner: prepare');
+    expect(result.sections.find((section) => section.id === 'technical')?.fields[0]?.value)
+      .toEqual({ resource });
+    expect(result.proposedScopes.map((scope) => scope.id)).toEqual(['manifest', 'object', 'namespace']);
+    expect(result.proposedScopes[0]?.predicates).toContainEqual({
+      path: '/manifestSha256', operator: 'equals', value: result.normalizedContext['manifestSha256'],
+    });
+    expect(result.proposedScopes[0]?.predicates[0]).toEqual({ path: '/context', operator: 'exists', value: false });
+    const changed = await describeCall('resources_create_or_update', {
+      resource: resource.replace('docker.io/istio/proxyv2:1.28.2', 'busybox:latest'),
+    });
+    expect(changed.normalizedContext['manifestSha256']).not.toBe(result.normalizedContext['manifestSha256']);
+  });
+
+  it('highlights elevated container privileges in a Pod summary', async () => {
+    const resource = JSON.stringify({ apiVersion: 'v1', kind: 'Pod',
+      metadata: { name: 'shell', namespace: 'monitoring' },
+      spec: { containers: [{ name: 'shell', image: 'busybox',
+        securityContext: { privileged: true, runAsUser: 0 } }] } });
+    const result = await describeCall('resources_create_or_update', { resource });
+    expect(result.sections.find((section) => section.id === 'container-0')?.risk).toBe('danger');
   });
 
   it.each([

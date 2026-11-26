@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 //#region \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod), cb = null), mod.exports);
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
@@ -6743,10 +6744,36 @@ const LABELS = {
 	values: ["Values", "Hodnoty"],
 	action: ["Action", "Akce"],
 	scale: ["Replicas", "Repliky"],
-	all_namespaces: ["All namespaces", "Všechny namespace"]
+	all_namespaces: ["All namespaces", "Všechny namespace"],
+	serviceAccountName: ["Service account", "Servisní účet"],
+	automountServiceAccountToken: ["Mount service account token", "Připojit token servisního účtu"],
+	nodeName: ["Target node", "Cílový uzel"],
+	hostNetwork: ["Host network", "Síť hostitele"],
+	hostPID: ["Host PID namespace", "PID hostitele"],
+	hostIPC: ["Host IPC namespace", "IPC hostitele"],
+	restartPolicy: ["Restart policy", "Pravidlo restartu"],
+	activeDeadlineSeconds: ["Maximum run time (seconds)", "Maximální doba běhu (sekundy)"],
+	securityContext: ["Security context", "Bezpečnostní nastavení"],
+	volumes: ["Volumes and sources", "Svazky a zdroje"],
+	imagePullPolicy: ["Image pull policy", "Pravidlo stahování obrazu"],
+	args: ["Arguments", "Argumenty"],
+	workingDir: ["Working directory", "Pracovní adresář"],
+	resources: ["Resource requests and limits", "Požadavky a limity prostředků"],
+	env: ["Environment variables", "Proměnné prostředí"],
+	envFrom: ["Environment sources", "Zdroje proměnných prostředí"],
+	volumeMounts: ["Volume mounts", "Připojení svazků"],
+	ports: ["Ports", "Porty"],
+	labels: ["Labels", "Štítky"],
+	annotations: ["Annotations", "Anotace"],
+	nodeSelector: ["Node selector", "Výběr uzlu"],
+	tolerations: ["Tolerations", "Tolerace"],
+	imagePullSecrets: ["Image pull secrets", "Tajné údaje pro stažení obrazu"],
+	status: ["Status", "Stav"],
+	initContainers: ["Init containers", "Init kontejnery"],
+	ephemeralContainers: ["Ephemeral containers", "Pomocné kontejnery"]
 };
 const SCOPE_HINTS = {
-	pods_exec: ["A reusable pod grant permits other commands in this pod for one hour.", "Opakované schválení podu dovolí v tomto podu i jiné příkazy po dobu jedné hodiny."],
+	pods_exec: ["A reusable grant permits other commands for one hour. Pod and namespace grants also permit other containers.", "Opakované schválení dovolí jiné příkazy po dobu jedné hodiny. Rozsah podu a namespace dovolí i jiné kontejnery."],
 	pods_run: ["A namespace grant permits other images and exposed ports in this namespace for one hour.", "Schválení namespace dovolí po dobu jedné hodiny i jiné obrazy a vystavené porty."],
 	resources_create_or_update: ["A reusable grant permits other manifest content for the same kind and target scope for one hour.", "Opakované schválení dovolí po dobu jedné hodiny i jiný obsah manifestu stejného typu v daném rozsahu."]
 };
@@ -6769,12 +6796,19 @@ function object(value) {
 function identifier(value) {
 	return typeof value === "string" && value.length > 0 && value.trim() === value ? value : void 0;
 }
-function manifestTarget(value) {
+function parseManifest(value) {
 	if (typeof value !== "string" || value.length > 1e6) return void 0;
 	try {
 		const documents = (0, import_dist.parseAllDocuments)(value, { uniqueKeys: true });
 		if (documents.length !== 1 || documents[0] === void 0 || documents[0].errors.length > 0) return void 0;
-		const manifest = object(documents[0].toJS({ maxAliasCount: 0 }));
+		return object(documents[0].toJS({ maxAliasCount: 0 }));
+	} catch {
+		return;
+	}
+}
+function manifestTarget(value) {
+	const manifest = parseManifest(value);
+	try {
 		const metadata = object(manifest?.["metadata"]);
 		const apiVersion = identifier(manifest?.["apiVersion"]);
 		const kind = identifier(manifest?.["kind"]);
@@ -6791,6 +6825,119 @@ function manifestTarget(value) {
 	} catch {
 		return;
 	}
+}
+function display(value) {
+	return value === void 0 ? "—" : value;
+}
+function summarizedReferences(value) {
+	if (!Array.isArray(value)) return [];
+	return value.map((entry) => {
+		const item = object(entry);
+		if (item === void 0) return "Unrecognized entry";
+		const name = identifier(item["name"]) ?? "unnamed";
+		if (object(item["valueFrom"])?.["secretKeyRef"] !== void 0) {
+			const ref = object(object(item["valueFrom"])?.["secretKeyRef"]);
+			return `${name}: Secret ${String(ref?.["name"] ?? "?")}/${String(ref?.["key"] ?? "?")}`;
+		}
+		if (item["valueFrom"] !== void 0) return `${name}: valueFrom`;
+		return `${name}: literal value`;
+	});
+}
+function containerSections(value, kind) {
+	if (!Array.isArray(value)) return [];
+	return value.map((entry, index) => {
+		const container = object(entry);
+		const name = identifier(container?.["name"]) ?? `#${index + 1}`;
+		const category = kind === "initContainer" ? ["Init container", "Init kontejner"] : kind === "ephemeralContainer" ? ["Ephemeral container", "Pomocný kontejner"] : ["Container", "Kontejner"];
+		if (container === void 0) return {
+			id: `${kind}-${index}`,
+			heading: msg(`section.${kind}`, `${category[0]}: ${name}`, `${category[1]}: ${name}`),
+			fields: [field("status", "Unrecognized container entry")],
+			risk: "danger"
+		};
+		const containerFields = [
+			field("image", display(container["image"])),
+			field("imagePullPolicy", display(container["imagePullPolicy"])),
+			field("command", display(container["command"])),
+			field("args", display(container["args"]))
+		];
+		for (const key of [
+			"workingDir",
+			"resources",
+			"securityContext"
+		]) if (container[key] !== void 0) containerFields.push(field(key, container[key]));
+		const env = summarizedReferences(container["env"]);
+		if (env.length > 0) containerFields.push(field("env", env));
+		const envFrom = Array.isArray(container["envFrom"]) ? container["envFrom"].map((source) => {
+			const item = object(source);
+			const secret = object(item?.["secretRef"]);
+			const configMap = object(item?.["configMapRef"]);
+			return secret !== void 0 ? `Secret ${String(secret["name"] ?? "?")}` : configMap !== void 0 ? `ConfigMap ${String(configMap["name"] ?? "?")}` : "Other source";
+		}) : [];
+		if (envFrom.length > 0) containerFields.push(field("envFrom", envFrom));
+		const mounts = Array.isArray(container["volumeMounts"]) ? container["volumeMounts"].map((mount) => {
+			const item = object(mount);
+			return `${String(item?.["mountPath"] ?? "?")} ← ${String(item?.["name"] ?? "?")}${item?.["readOnly"] === true ? " (read only)" : ""}`;
+		}) : [];
+		if (mounts.length > 0) containerFields.push(field("volumeMounts", mounts));
+		if (container["ports"] !== void 0) containerFields.push(field("ports", container["ports"]));
+		const security = object(container["securityContext"]);
+		const capabilities = object(security?.["capabilities"]);
+		const elevated = security?.["privileged"] === true || security?.["allowPrivilegeEscalation"] === true || security?.["runAsUser"] === 0 || Array.isArray(capabilities?.["add"]) && capabilities["add"].length > 0;
+		return {
+			id: `${kind}-${index}`,
+			heading: msg(`section.${kind}`, `${category[0]}: ${name}`, `${category[1]}: ${name}`),
+			fields: containerFields,
+			risk: elevated ? "danger" : "warning"
+		};
+	});
+}
+function podSections(manifest) {
+	if (manifest?.["apiVersion"] !== "v1" || manifest["kind"] !== "Pod") return void 0;
+	const spec = object(manifest["spec"]);
+	if (spec === void 0 || !Array.isArray(spec["containers"]) || spec["containers"].length === 0) return void 0;
+	const containers = spec["containers"].map(object);
+	if (containers.some((container) => container === void 0)) return void 0;
+	const volumes = Array.isArray(spec["volumes"]) ? spec["volumes"].map((entry) => {
+		const volume = object(entry);
+		if (volume === void 0) return "Unrecognized volume";
+		const [source] = Object.keys(volume).filter((key) => key !== "name");
+		const path = source === "hostPath" ? `: ${String(object(volume["hostPath"])?.["path"] ?? "?")}` : "";
+		return `${String(volume["name"] ?? "?")}: ${source ?? "unknown"}${path}`;
+	}) : [];
+	const podFields = [field("serviceAccountName", display(spec["serviceAccountName"])), field("automountServiceAccountToken", display(spec["automountServiceAccountToken"]))];
+	const metadata = object(manifest["metadata"]);
+	for (const key of ["labels", "annotations"]) if (metadata?.[key] !== void 0) podFields.push(field(key, metadata[key]));
+	for (const key of [
+		"nodeName",
+		"nodeSelector",
+		"tolerations",
+		"hostNetwork",
+		"hostPID",
+		"hostIPC",
+		"restartPolicy",
+		"activeDeadlineSeconds",
+		"securityContext",
+		"imagePullSecrets"
+	]) if (spec[key] !== void 0) podFields.push(field(key, spec[key]));
+	if (volumes.length > 0) podFields.push(field("volumes", volumes));
+	const hostAccess = spec["hostNetwork"] === true || spec["hostPID"] === true || spec["hostIPC"] === true || Array.isArray(spec["volumes"]) && spec["volumes"].some((entry) => object(entry)?.["hostPath"] !== void 0);
+	const sections = [{
+		id: "pod",
+		heading: msg("section.pod", "Pod settings (— means not specified)", "Nastavení Podu (— znamená neuvedeno)"),
+		fields: podFields,
+		risk: hostAccess ? "danger" : "warning"
+	}];
+	sections.push(...containerSections(containers, "container"));
+	sections.push(...containerSections(spec["initContainers"], "initContainer"));
+	sections.push(...containerSections(spec["ephemeralContainers"], "ephemeralContainer"));
+	sections.push({
+		id: "fullManifest",
+		heading: msg("section.fullManifest", "Review the full manifest in technical arguments before approval. Applying it can also change an existing Pod.", "Před schválením zkontrolujte úplný manifest v technických argumentech. Použití může změnit i existující Pod."),
+		fields: [],
+		risk: "warning"
+	});
+	return sections;
 }
 function targetFor(toolName, args) {
 	if (toolName === "resources_create_or_update") return manifestTarget(args["resource"]);
@@ -6823,14 +6970,19 @@ function scope(id, en, cs, predicates) {
 }
 function scopesFor(toolName, definition, args, normalized) {
 	const context = identifier(args["context"]);
-	if (context === void 0 || definition.scope === "none") return [];
+	if (definition.scope === "none" || context === void 0 && Object.hasOwn(args, "context")) return [];
 	const target = definition.scope === "resource" && toolName.startsWith("resources_") ? targetFor(toolName, args) : void 0;
 	const namespace = target?.namespace ?? identifier(args["namespace"]);
 	if (namespace === void 0) return [];
+	if (toolName === "pods_exec" && identifier(args["name"]) === void 0) return [];
 	if (toolName === "pods_top" && args["all_namespaces"] !== false) return [];
 	if (toolName === "helm_list" && args["all_namespaces"] === true) return [];
 	if (toolName.startsWith("resources_") && target === void 0) return [];
-	const predicates = [{
+	const predicates = context === void 0 ? [{
+		path: "/context",
+		operator: "exists",
+		value: false
+	}] : [{
 		path: "/context",
 		operator: "equals",
 		value: context
@@ -6869,31 +7021,47 @@ function scopesFor(toolName, definition, args, normalized) {
 			value: action
 		});
 	}
+	const contextLabel = context ?? "default context";
+	const contextPhraseCs = context === void 0 ? "ve výchozím kontextu" : `na ${context}`;
 	const kindQualifier = target === void 0 ? "" : ` (${target.apiVersion} ${target.kind})`;
-	const scopes = [scope("namespace", `${definition.en}${kindQualifier} in ${namespace} on ${context}`, `${definition.cs}${kindQualifier} v ${namespace} na ${context}`, predicates)];
+	const scopes = [scope("namespace", `${definition.en}${kindQualifier} in ${namespace} on ${contextLabel}`, `${definition.cs}${kindQualifier} v ${namespace} ${contextPhraseCs}`, predicates)];
 	const name = target?.name ?? identifier(args["name"]);
 	if ((definition.scope === "pod" || definition.scope === "resource" && toolName !== "resources_list" && !["tekton_pipeline_start", "tekton_task_start"].includes(toolName)) && name !== void 0) {
 		const path = toolName === "resources_create_or_update" ? "/target/name" : "/name";
 		const kind = target?.kind ?? (definition.scope === "pod" ? "Pod" : toolName.includes("pipelinerun") ? "PipelineRun" : toolName.includes("taskrun") ? "TaskRun" : "resource");
-		scopes.unshift(scope("object", `${definition.en}: ${kind} ${namespace}/${name} on ${context}`, `${definition.cs}: ${kind} ${namespace}/${name} na ${context}`, [...predicates, {
+		const objectPredicates = [...predicates, {
 			path,
 			operator: "equals",
 			value: name
+		}];
+		scopes.unshift(scope("object", `${definition.en}: ${kind} ${namespace}/${name} on ${contextLabel}`, `${definition.cs}: ${kind} ${namespace}/${name} ${contextPhraseCs}`, objectPredicates));
+		const container = identifier(args["container"]);
+		if ((toolName === "pods_exec" || toolName === "pods_log") && container !== void 0) scopes.unshift(scope("container", `${definition.en}: container ${namespace}/${name}/${container} on ${contextLabel}`, `${definition.cs}: kontejner ${namespace}/${name}/${container} ${contextPhraseCs}`, [...objectPredicates, {
+			path: "/container",
+			operator: "equals",
+			value: container
 		}]));
 	}
+	if (toolName === "resources_create_or_update" && target?.apiVersion === "v1" && target.kind === "Pod" && typeof normalized["manifestSha256"] === "string") scopes.unshift(scope("manifest", `This exact Pod manifest in ${namespace} on ${contextLabel}`, `Pouze tento manifest Podu v ${namespace} ${contextPhraseCs}`, [...predicates, {
+		path: "/manifestSha256",
+		operator: "equals",
+		value: normalized["manifestSha256"]
+	}]));
 	return scopes;
 }
 var KubernetesApprovalPlugin = class {
 	id = "kubernetes";
-	version = "1.0.0";
-	normalizationVersion = 1;
+	version = "1.1.0";
+	normalizationVersion = 2;
 	async describe(input) {
 		const definition = TOOLS[input.toolName];
 		if (definition === void 0) return createGenericDescription(input, "kubernetes.tool_unknown");
 		const args = record(input.arguments);
 		const target = input.toolName.startsWith("resources_") ? targetFor(input.toolName, args) : void 0;
+		const podSummary = input.toolName === "resources_create_or_update" && target?.kind === "Pod" && target.apiVersion === "v1" ? podSections(parseManifest(args["resource"])) : void 0;
 		const normalized = structuredClone(args);
 		if (input.toolName === "resources_create_or_update" && target !== void 0) normalized["target"] = { ...target };
+		if (podSummary !== void 0 && typeof args["resource"] === "string") normalized["manifestSha256"] = createHash("sha256").update(args["resource"]).digest("hex");
 		if (input.toolName === "resources_scale") normalized["operation"] = args["scale"] === void 0 ? "read" : "write";
 		const ordered = [
 			"context",
@@ -6907,7 +7075,7 @@ var KubernetesApprovalPlugin = class {
 			"image",
 			"scale"
 		];
-		const fields = [...ordered.filter((key) => Object.hasOwn(args, key)), ...Object.keys(args).filter((key) => !ordered.includes(key)).sort()].map((key) => field(key, args[key]));
+		const fields = [...ordered.filter((key) => Object.hasOwn(args, key)), ...Object.keys(args).filter((key) => !ordered.includes(key)).sort()].filter((key) => podSummary === void 0 || key !== "resource").map((key) => field(key, args[key]));
 		if (target !== void 0 && input.toolName === "resources_create_or_update") {
 			fields.unshift(field("namespace", target.namespace), field("kind", target.kind), field("apiVersion", target.apiVersion));
 			if (target.name !== void 0) fields.unshift(field("name", target.name));
@@ -6920,9 +7088,16 @@ var KubernetesApprovalPlugin = class {
 			fields,
 			risk: definition.risk
 		}];
+		if (podSummary !== void 0) sections.push(...podSummary);
 		if (hint !== void 0) sections.push({
 			id: "scope",
 			heading: msg("section.scopeHint", hint[0], hint[1]),
+			fields: [],
+			risk: "warning"
+		});
+		if (proposedScopes.length > 0 && !Object.hasOwn(args, "context")) sections.push({
+			id: "defaultContext",
+			heading: msg("section.defaultContext", "This grant follows the upstream default context. Changing that default can redirect later calls during the grant.", "Toto schválení používá výchozí kontext upstreamu. Jeho změna může během platnosti schválení přesměrovat další volání."),
 			fields: [],
 			risk: "warning"
 		});
@@ -6936,7 +7111,7 @@ var KubernetesApprovalPlugin = class {
 			source: "plugin",
 			normalizedContext: normalized,
 			sensitivePaths: input.toolName === "resources_create_or_update" ? ["/resource"] : [],
-			title: msg(`tool.${input.toolName}`, definition.en, definition.cs),
+			title: podSummary !== void 0 ? msg("tool.resources_create_or_update.pod", `Create or update Pod ${target.namespace}/${target.name ?? "(generated name)"}`, `Vytvořit nebo upravit Pod ${target.namespace}/${target.name ?? "(generované jméno)"}`) : msg(`tool.${input.toolName}`, definition.en, definition.cs),
 			sections,
 			proposedScopes
 		};
